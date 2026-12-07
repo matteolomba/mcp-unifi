@@ -23,6 +23,7 @@ from mcp_unifi.redaction import (
     REDACTED_OUTPUT,
     is_sensitive,
     redact,
+    redact_embedded,
     scrub,
 )
 
@@ -349,3 +350,59 @@ def test_scrub_uses_the_audit_sentinel() -> None:
     """The audit path keeps ``***`` for backward compatibility."""
     out = scrub({"x_ipsec_pre_shared_key": "leak"})
     assert out["x_ipsec_pre_shared_key"] == REDACTED
+
+
+@pytest.mark.parametrize(
+    ("raw", "secrets", "kept"),
+    [
+        (
+            "[Interface]\n"
+            "PrivateKey = wg-private-do-not-leak\n"
+            "Address = 10.148.200.11/32\n"
+            "[Peer]\n"
+            "PublicKey = wg-public-peer\n"
+            "PresharedKey = wg-preshared-do-not-leak\n"
+            "Endpoint = vpn.example:51820\n",
+            ("wg-private-do-not-leak", "wg-preshared-do-not-leak"),
+            (
+                "Address = 10.148.200.11/32",
+                "PublicKey = wg-public-peer",
+                "Endpoint = vpn.example:51820",
+            ),
+        ),
+        (
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+            "pem-private-do-not-leak\n"
+            "-----END OPENSSH PRIVATE KEY-----",
+            ("pem-private-do-not-leak",),
+            ("BEGIN OPENSSH PRIVATE KEY", "END OPENSSH PRIVATE KEY"),
+        ),
+        (
+            "-----BEGIN CERTIFICATE-----\npublic-certificate\n-----END CERTIFICATE-----",
+            (),
+            ("public-certificate",),
+        ),
+        (
+            "<key>\nopenvpn-private-do-not-leak\n</key>\nremote vpn.example 1194\n",
+            ("openvpn-private-do-not-leak",),
+            ("<key>", "</key>", "remote vpn.example 1194"),
+        ),
+        ("nessun segreto qui", (), ("nessun segreto qui",)),
+    ],
+)
+def test_redact_embedded_covers_known_forms(
+    raw: str, secrets: tuple[str, ...], kept: tuple[str, ...]
+) -> None:
+    out = redact_embedded(raw)
+    for secret in secrets:
+        assert secret not in out
+    for fragment in kept:
+        assert fragment in out
+    assert redact_embedded(out) == out
+
+
+def test_redact_walks_string_values_for_embedded_secrets() -> None:
+    record = {"wireguard_client_configuration_file": "[Interface]\nPrivateKey = leak-me\n"}
+    out = redact(record)
+    assert "leak-me" not in str(out)
+    assert "PrivateKey = [REDACTED]" in out["wireguard_client_configuration_file"]
