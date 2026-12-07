@@ -73,6 +73,7 @@ including the ``partial`` record surfaced when a composite rolls back.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 #: Substrings (case-insensitive) that mark a dict key as sensitive. A key
@@ -222,6 +223,39 @@ def is_sensitive(key: str) -> bool:
     return any(pattern in lowered for pattern in SENSITIVE_KEY_PATTERNS)
 
 
+#: WireGuard/INI fields whose value is key material. Only the field name and
+#: its value are matched; the rest of the config stays readable.
+_EMBEDDED_INI_SECRET = re.compile(r"(?im)^(\s*(?:PrivateKey|PresharedKey)\s*=\s*)(\S.*)$")
+
+#: PEM private-key blocks, including RSA, EC, OpenSSH, encrypted and PGP. The
+#: label is captured so the matching END marker is required; certificates,
+#: public keys and CSRs do not match.
+_EMBEDDED_PEM = re.compile(
+    r"(-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----)(.*?)(-----END \2-----)",
+    re.DOTALL,
+)
+
+#: OpenVPN inline blocks that carry key material.
+_EMBEDDED_INLINE = re.compile(
+    r"(<(key|tls-auth|tls-crypt)>)(.*?)(</\2>)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def redact_embedded(value: str) -> str:
+    """Redact secret material embedded inside a string value.
+
+    Key-based :func:`is_sensitive` cannot see a WireGuard INI, a PEM private
+    key or an OpenVPN inline block stored as one string. Each recogniser keeps
+    the surrounding text and replaces only the secret part with
+    ``[REDACTED]``. The result is idempotent; an unrecognised value is
+    returned unchanged.
+    """
+    value = _EMBEDDED_INI_SECRET.sub(rf"\1{REDACTED_OUTPUT}", value)
+    value = _EMBEDDED_PEM.sub(rf"\1\n{REDACTED_OUTPUT}\n\4", value)
+    return _EMBEDDED_INLINE.sub(rf"\1{REDACTED_OUTPUT}\4", value)
+
+
 def _walk(value: Any, sentinel: str) -> Any:
     if isinstance(value, dict):
         return {
@@ -231,6 +265,8 @@ def _walk(value: Any, sentinel: str) -> Any:
         return [_walk(item, sentinel) for item in value]
     if isinstance(value, tuple):
         return tuple(_walk(item, sentinel) for item in value)
+    if isinstance(value, str):
+        return redact_embedded(value)
     return value
 
 
@@ -265,5 +301,6 @@ __all__ = [
     "SENSITIVE_KEY_PATTERNS",
     "is_sensitive",
     "redact",
+    "redact_embedded",
     "scrub",
 ]

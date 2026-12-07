@@ -207,3 +207,18 @@ async def test_every_callable_tool_redacts_secret_shaped_keys(
                 "confirm_",
             )
         ), f"unexpected tool skipped by the sweep: {name}"
+
+
+async def test_embedded_wireguard_secret_is_redacted_in_tool_output(
+    stub_settings: Settings, stub_state: StubState
+) -> None:
+    marker = "sweep-wg-private-9f8e7d"
+    stub_state.networks[0]["wireguard_client_configuration_file"] = (
+        f"[Interface]\nPrivateKey = {marker}\nAddress = 10.0.0.2/32\n"
+        "[Peer]\nPublicKey = public-peer\nEndpoint = vpn.example:51820\n"
+    )
+    server = build_server(stub_settings, stub=stub_state)
+    out = _text(await server.call_tool("list_networks", {}))
+    assert marker not in out
+    assert "PublicKey = public-peer" in out
+    assert "Endpoint = vpn.example:51820" in out
