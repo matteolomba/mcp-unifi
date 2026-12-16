@@ -149,6 +149,19 @@ def test_scrub_passes_through_primitives() -> None:
     assert scrub(True) is True
 
 
+def test_scrub_redacts_embedded_wireguard_secret() -> None:
+    marker = "audit-wg-private-9f8e7d"
+    payload = {
+        "wireguard_client_configuration_file": (
+            f"[Interface]\nPrivateKey = {marker}\nAddress = 10.0.0.2/32\n"
+        )
+    }
+    cleaned = scrub(payload)
+    assert marker not in str(cleaned)
+    assert "PrivateKey = [REDACTED]" in cleaned["wireguard_client_configuration_file"]
+    assert "Address = 10.0.0.2/32" in cleaned["wireguard_client_configuration_file"]
+
+
 # ---------------------------------------------------------------------------
 # Envelope: emit one, parse it from disk
 # ---------------------------------------------------------------------------
